@@ -67,7 +67,7 @@ export default function LandingPage() {
                 />
               </div>
               <div className="text-center">
-                <p className="text-white font-bold text-base">Scare to CARES</p>
+                <p className="text-white font-bold text-base">SCARE to CARES</p>
                 <p className="text-slate-400 text-xs leading-relaxed mt-1 max-w-[180px]">
                   A practical framework to move from fear-driven leadership to clarity and action.
                 </p>
@@ -79,7 +79,7 @@ export default function LandingPage() {
               <div className="relative">
                 <div className="absolute inset-0 rounded-2xl bg-purple-500/20 blur-xl" />
                 <img
-                  src="/Saby_Waraich_Headshot_2026.png"
+                  src="/Saby_Waraich_Headshot_2026.jpg"
                   alt="Saby Waraich"
                   className="relative w-36 h-36 md:w-44 md:h-44 rounded-2xl object-cover object-top border border-slate-700/60 shadow-2xl"
                 />
