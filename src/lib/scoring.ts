@@ -1,62 +1,13 @@
 import { assessmentCategories } from "@/data/caresQuestions";
+import { getScoreBand } from "../../supabase/functions/_shared/cares-content.ts";
 import {
   AssessmentResponses,
   AssessmentResults,
   CategoryScore,
   CareCategoryKey,
-  ScoreBand,
 } from "@/types/assessment";
 
-const scoreBands: ScoreBand[] = [
-  {
-    min: 80,
-    max: 100,
-    label: "Strong",
-    title: "Strong CARES Leadership Foundation",
-    summary:
-      "You consistently demonstrate CARES leadership behaviors across multiple dimensions.",
-    interpretation:
-      "You consistently demonstrate CARES leadership behaviors across multiple dimensions. Your leadership likely creates environments of trust, innovation, and engagement. Focus on maintaining these strengths while mentoring others.",
-  },
-  {
-    min: 60,
-    max: 79,
-    label: "Developing",
-    title: "Developing CARES Capabilities",
-    summary:
-      "You show solid CARES leadership in several areas with opportunities to strengthen others.",
-    interpretation:
-      "You show solid CARES leadership in several areas with opportunities to strengthen others. Identify your strongest element and leverage it while developing complementary capabilities.",
-  },
-  {
-    min: 40,
-    max: 59,
-    label: "Transition",
-    title: "Transition Zone",
-    summary:
-      "You demonstrate a mix of SCARE and CARES tendencies, likely varying by situation or pressure level.",
-    interpretation:
-      "You demonstrate a mix of SCARE and CARES tendencies, likely varying by situation or pressure level. Look for patterns in when you shift away from CARES behaviors and build consistency one capability at a time.",
-  },
-  {
-    min: 0,
-    max: 39,
-    label: "Emerging",
-    title: "Significant Development Opportunity",
-    summary:
-      "Your current leadership approach shows meaningful development opportunities.",
-    interpretation:
-      "Your current leadership approach shows meaningful development opportunities. Start with small, consistent CARES practices rather than attempting wholesale change. Focus first on self-awareness and one core capability.",
-  },
-];
-
-export function getScoreBand(normalizedScore: number): ScoreBand {
-  return (
-    scoreBands.find(
-      (band) => normalizedScore >= band.min && normalizedScore <= band.max
-    ) ?? scoreBands[scoreBands.length - 1]
-  );
-}
+export { getScoreBand };
 
 export function calculateResults(
   responses: AssessmentResponses

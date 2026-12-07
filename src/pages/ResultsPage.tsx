@@ -17,21 +17,10 @@ import { EmailGate } from '@/components/results/EmailGate'
 import { RoadmapSteps, SuggestedReading } from '@/components/results/RecommendationCard'
 import { CommitmentToGrowth } from '@/components/results/CommitmentToGrowth'
 import { CTASection } from '@/components/results/CTASection'
-import { recommendationsByCategory, chapterMap, supportingChapters } from '@/data/recommendations'
+import { recommendationsByCategory, getReadingList } from '@/data/recommendations'
 import { assessmentCategories } from '@/data/caresQuestions'
 import { submitAssessment, fetchAssessment, FetchAssessmentResult } from '@/lib/api'
 import { getScoreBand } from '@/lib/scoring'
-
-function getReadingList(lowestCategory: CareCategoryKey) {
-  const primary = chapterMap[lowestCategory]
-  const always = "CARES in Action"
-  const other = supportingChapters.filter((c) => c !== always)[0]
-  return [
-    { title: primary.title, isPrimary: true },
-    { title: always, isPrimary: false },
-    { title: other, isPrimary: false },
-  ]
-}
 
 const shortLabelMap = Object.fromEntries(
   assessmentCategories.map((c) => [c.key, c.shortLabel])
