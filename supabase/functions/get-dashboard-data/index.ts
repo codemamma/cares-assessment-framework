@@ -1,30 +1,230 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
-import { createClient } from "npm:@supabase/supabase-js@2";
+import { createClient, type SupabaseClient } from "npm:@supabase/supabase-js@2";
 
-const corsHeaders = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Client-Info, Apikey",
-};
+// ---------------------------------------------------------------------------
+// CORS: echo the Origin only when it is the production origin or a Vercel
+// preview origin. Never "*". Configured with function secrets:
+//   DASHBOARD_ALLOWED_ORIGINS        comma-separated exact origins
+//   DASHBOARD_PREVIEW_ORIGIN_REGEX   regex for Vercel preview origins
+// Missing config fails closed (no browser origin is allowed).
+// ---------------------------------------------------------------------------
 
-function json(data: unknown, status = 200) {
+const ALLOWED_ORIGINS = (Deno.env.get("DASHBOARD_ALLOWED_ORIGINS") ?? "")
+  .split(",")
+  .map((o) => o.trim())
+  .filter(Boolean);
+
+const PREVIEW_ORIGIN_REGEX = (() => {
+  const raw = Deno.env.get("DASHBOARD_PREVIEW_ORIGIN_REGEX");
+  if (!raw) return null;
+  try {
+    return new RegExp(raw);
+  } catch {
+    console.error("DASHBOARD_PREVIEW_ORIGIN_REGEX is not a valid regex");
+    return null;
+  }
+})();
+
+function isPreviewOrigin(origin: string | null): boolean {
+  return !!origin && !!PREVIEW_ORIGIN_REGEX && PREVIEW_ORIGIN_REGEX.test(origin);
+}
+
+function isAllowedOrigin(origin: string | null): boolean {
+  return !!origin && (ALLOWED_ORIGINS.includes(origin) || isPreviewOrigin(origin));
+}
+
+function corsHeadersFor(origin: string | null): Record<string, string> {
+  const headers: Record<string, string> = { Vary: "Origin" };
+  if (origin && isAllowedOrigin(origin)) {
+    headers["Access-Control-Allow-Origin"] = origin;
+    headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS";
+    headers["Access-Control-Allow-Headers"] =
+      "Content-Type, Authorization, X-Client-Info, Apikey";
+    headers["Access-Control-Max-Age"] = "600";
+  }
+  return headers;
+}
+
+function json(data: unknown, status: number, origin: string | null) {
   return new Response(JSON.stringify(data), {
     status,
-    headers: { ...corsHeaders, "Content-Type": "application/json" },
+    headers: {
+      ...corsHeadersFor(origin),
+      "Content-Type": "application/json",
+      "Cache-Control": "no-store",
+    },
   });
 }
 
+// ---------------------------------------------------------------------------
+// Auth helpers
+// ---------------------------------------------------------------------------
+
+type DashboardRole = "author" | "test";
+
+function bearerToken(req: Request): string | null {
+  const header = req.headers.get("Authorization") ?? "";
+  const match = header.match(/^Bearer\s+(.+)$/i);
+  return match ? match[1].trim() : null;
+}
+
+// Only called AFTER auth.getUser(token) has verified the token with the Auth
+// server, so the claims are authentic.
+function jwtClaims(token: string): Record<string, unknown> | null {
+  try {
+    const payload = token.split(".")[1];
+    const b64 = payload.replace(/-/g, "+").replace(/_/g, "/");
+    const padded = b64 + "=".repeat((4 - (b64.length % 4)) % 4);
+    return JSON.parse(atob(padded));
+  } catch {
+    return null;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Masking for the 'test' role. Leads are rebuilt from an explicit list of
+// fields, so any personal field added later is dropped unless it is listed
+// here on purpose.
+// ---------------------------------------------------------------------------
+
+function maskEmail(email: string | null | undefined): string | null {
+  if (!email) return email ?? null;
+  const [local, domain] = email.split("@");
+  if (!domain) return "***";
+  const parts = domain.split(".");
+  const tld = parts.length > 1 ? parts[parts.length - 1] : "";
+  const first = (s: string) => (s ? s[0] : "");
+  return `${first(local)}***@${first(parts[0])}***${tld ? "." + tld : ""}`;
+}
+
+function maskName(name: string | null | undefined): string | null {
+  if (!name) return name ?? null;
+  const initials = name
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((w) => `${w[0].toUpperCase()}.`);
+  return initials.length ? initials.join(" ") : null;
+}
+
+// For any free-text field that could identify someone (none are returned
+// today; use this if one is added).
+function redactFreeText(value: string | null | undefined): string | null {
+  return value ? "[redacted]" : value ?? null;
+}
+void redactFreeText;
+
+type Lead = {
+  id: string;
+  email: string;
+  name: string | null;
+  overall_score: number;
+  score_band: string | null;
+  lowest_dimension: string;
+  strongest_dimension: string;
+  last_action: string | null;
+  created_at: string;
+};
+
+function maskLeads(leads: Lead[]): Lead[] {
+  return leads.map((l) => ({
+    id: crypto.randomUUID(), // real IDs unlock per-reader functions
+    email: maskEmail(l.email) ?? "",
+    name: maskName(l.name),
+    overall_score: l.overall_score,
+    score_band: l.score_band,
+    lowest_dimension: l.lowest_dimension,
+    strongest_dimension: l.strongest_dimension,
+    last_action: l.last_action,
+    created_at: l.created_at,
+  }));
+}
+
+// ---------------------------------------------------------------------------
+// Handler
+// ---------------------------------------------------------------------------
+
 Deno.serve(async (req: Request) => {
+  const origin = req.headers.get("Origin");
+
   if (req.method === "OPTIONS") {
-    return new Response(null, { status: 200, headers: corsHeaders });
+    if (!isAllowedOrigin(origin)) {
+      return new Response(null, { status: 403, headers: { Vary: "Origin" } });
+    }
+    return new Response(null, { status: 204, headers: corsHeadersFor(origin) });
+  }
+
+  // Browser requests from any other site are refused outright. Requests with
+  // no Origin (curl, scripts) still have to pass every auth check below.
+  if (origin && !isAllowedOrigin(origin)) {
+    return json({ error: "Origin not allowed" }, 403, origin);
   }
 
   try {
     const supabase = createClient(
       Deno.env.get("SUPABASE_URL")!,
-      Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!
+      Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!,
+      { auth: { persistSession: false, autoRefreshToken: false } },
     );
 
+    // 1. A real user session (the anon key has no user → 401).
+    const token = bearerToken(req);
+    if (!token) {
+      return json({ error: "Not authenticated" }, 401, origin);
+    }
+    const { data: userData, error: userErr } = await supabase.auth.getUser(token);
+    if (userErr || !userData?.user) {
+      return json({ error: "Not authenticated" }, 401, origin);
+    }
+    const user = userData.user;
+
+    // 2. Password + TOTP (aal2).
+    const claims = jwtClaims(token);
+    if (!claims || claims.sub !== user.id || claims.aal !== "aal2") {
+      return json({ error: "Two-factor verification required" }, 403, origin);
+    }
+
+    // 3. On the allowlist.
+    const { data: member, error: memberErr } = await supabase
+      .from("dashboard_users")
+      .select("role")
+      .eq("user_id", user.id)
+      .maybeSingle();
+    if (memberErr) {
+      console.error("dashboard_users lookup failed:", memberErr.message);
+      return json({ error: "Internal server error" }, 500, origin);
+    }
+    if (!member) {
+      return json({ error: "Not authorized" }, 403, origin);
+    }
+    const role = member.role as DashboardRole;
+
+    // 4. The test role works only from Vercel preview origins, and only sees
+    //    masked personal fields. The origin check is defence in depth (curl
+    //    can fake Origin); the masking is the real protection.
+    if (role !== "author" && role !== "test") {
+      return json({ error: "Not authorized" }, 403, origin);
+    }
+    if (role === "test" && !isPreviewOrigin(origin)) {
+      return json({ error: "Not authorized" }, 403, origin);
+    }
+
+    const data = await buildDashboardData(supabase);
+    if (role === "test") {
+      data.leads = maskLeads(data.leads);
+    }
+    return json(data, 200, origin);
+  } catch (err) {
+    console.error("Unexpected error:", err);
+    return json({ error: "Internal server error" }, 500, origin);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Dashboard data (unchanged logic)
+// ---------------------------------------------------------------------------
+
+async function buildDashboardData(supabase: SupabaseClient) {
     const [
       { data: assessments },
       { data: actions },
@@ -164,7 +364,7 @@ Deno.serve(async (req: Request) => {
       }
     }
 
-    const leads = allAssessments.slice(0, 50).map((a) => ({
+    const leads: Lead[] = allAssessments.slice(0, 50).map((a) => ({
       id: a.id,
       email: a.email,
       name: a.name ?? null,
@@ -176,7 +376,7 @@ Deno.serve(async (req: Request) => {
       created_at: a.created_at,
     }));
 
-    return json({
+    return {
       kpis: {
         totalStarted,
         totalCompleted,
@@ -216,9 +416,5 @@ Deno.serve(async (req: Request) => {
         topActionRate,
       },
       leads,
-    });
-  } catch (err) {
-    console.error("Unexpected error:", err);
-    return json({ error: "Internal server error" }, 500);
-  }
-});
+    };
+}
