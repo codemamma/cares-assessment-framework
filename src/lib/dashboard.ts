@@ -1,18 +1,35 @@
 import { DashboardData } from "@/types/dashboard";
+import { supabase } from "@/lib/supabase";
+
+/** 401 = session missing/invalid, 403 = signed in but not allowed. */
+export class DashboardApiError extends Error {
+  constructor(public status: number) {
+    super(`Dashboard request failed (${status})`);
+    this.name = "DashboardApiError";
+  }
+}
 
 export async function fetchDashboardData(): Promise<DashboardData> {
   const supabaseUrl = import.meta.env.VITE_SUPABASE_URL;
   const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY;
 
+  const { data } = await supabase.auth.getSession();
+  const accessToken = data.session?.access_token;
+  if (!accessToken) {
+    throw new DashboardApiError(401);
+  }
+
   const res = await fetch(`${supabaseUrl}/functions/v1/get-dashboard-data`, {
     headers: {
-      Authorization: `Bearer ${supabaseAnonKey}`,
+      // The user's own token: the server checks it, its aal and the allowlist.
+      Authorization: `Bearer ${accessToken}`,
+      // Apikey identifies the project to the Supabase gateway; it grants nothing.
       Apikey: supabaseAnonKey,
     },
   });
 
   if (!res.ok) {
-    throw new Error("Failed to fetch dashboard data");
+    throw new DashboardApiError(res.status);
   }
 
   return res.json();

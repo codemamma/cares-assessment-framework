@@ -1,5 +1,8 @@
-import { useEffect, useState } from "react";
-import { fetchDashboardData } from "@/lib/dashboard";
+import { useCallback, useEffect, useState } from "react";
+import { useNavigate } from "react-router-dom";
+import { fetchDashboardData, DashboardApiError } from "@/lib/dashboard";
+import { supabase } from "@/lib/supabase";
+import { NotAuthorized } from "@/components/auth/NotAuthorized";
 import { DashboardData } from "@/types/dashboard";
 import { KpiCards } from "@/components/dashboard/KpiCards";
 import { ConversionFunnel } from "@/components/dashboard/ConversionFunnel";
@@ -10,24 +13,44 @@ import { SummaryStrip } from "@/components/dashboard/SummaryStrip";
 import { HighIntentLeads } from "@/components/dashboard/HighIntentLeads";
 
 export default function DashboardPage() {
+  const navigate = useNavigate();
   const [data, setData] = useState<DashboardData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [forbidden, setForbidden] = useState(false);
 
-  useEffect(() => {
-    fetchDashboardData()
-      .then(setData)
-      .catch(() => setError("Failed to load dashboard data."))
-      .finally(() => setLoading(false));
-  }, []);
+  const signOut = useCallback(async () => {
+    setData(null);
+    await supabase.auth.signOut({ scope: "local" });
+    navigate("/login", { replace: true });
+  }, [navigate]);
 
-  function handleRefresh() {
+  const load = useCallback(() => {
     setLoading(true);
     setError(null);
     fetchDashboardData()
       .then(setData)
-      .catch(() => setError("Failed to load dashboard data."))
+      .catch((err) => {
+        if (err instanceof DashboardApiError && err.status === 401) {
+          signOut();
+          return;
+        }
+        if (err instanceof DashboardApiError && err.status === 403) {
+          setData(null);
+          setForbidden(true);
+          return;
+        }
+        setError("Failed to load dashboard data.");
+      })
       .finally(() => setLoading(false));
+  }, [signOut]);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  if (forbidden) {
+    return <NotAuthorized onSignOut={signOut} />;
   }
 
   return (
@@ -43,13 +66,21 @@ export default function DashboardPage() {
               Analytics and lead intelligence
             </p>
           </div>
-          <button
-            onClick={handleRefresh}
-            disabled={loading}
-            className="bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 hover:text-white text-sm font-medium px-4 py-2 rounded-xl transition-all disabled:opacity-50"
-          >
-            {loading ? "Refreshing..." : "Refresh"}
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              onClick={load}
+              disabled={loading}
+              className="bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 hover:text-white text-sm font-medium px-4 py-2 rounded-xl transition-all disabled:opacity-50"
+            >
+              {loading ? "Refreshing..." : "Refresh"}
+            </button>
+            <button
+              onClick={signOut}
+              className="bg-transparent hover:bg-slate-800/50 border border-slate-700 text-slate-400 hover:text-white text-sm font-medium px-4 py-2 rounded-xl transition-all"
+            >
+              Log out
+            </button>
+          </div>
         </div>
 
         {loading && !data && (
