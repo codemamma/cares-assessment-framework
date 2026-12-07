@@ -1,4 +1,5 @@
 import { ReactNode } from "react";
+import { PreviewBadge } from "@/components/auth/PreviewBadge";
 
 interface AuthLayoutProps {
   title: string;
@@ -10,6 +11,9 @@ export function AuthLayout({ title, subtitle, children }: AuthLayoutProps) {
   return (
     <div className="min-h-screen bg-[#07111f] text-white flex items-center justify-center px-4 py-16">
       <div className="w-full max-w-md">
+        <div className="mb-4 empty:hidden">
+          <PreviewBadge />
+        </div>
         <p className="text-xs font-semibold text-violet-400 uppercase tracking-wider mb-1">
           CARES Assessment
         </p>

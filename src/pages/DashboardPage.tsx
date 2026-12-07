@@ -3,6 +3,7 @@ import { useNavigate } from "react-router-dom";
 import { fetchDashboardData, DashboardApiError } from "@/lib/dashboard";
 import { supabase } from "@/lib/supabase";
 import { NotAuthorized } from "@/components/auth/NotAuthorized";
+import { PreviewBadge } from "@/components/auth/PreviewBadge";
 import { DashboardData } from "@/types/dashboard";
 import { KpiCards } from "@/components/dashboard/KpiCards";
 import { ConversionFunnel } from "@/components/dashboard/ConversionFunnel";
@@ -58,6 +59,9 @@ export default function DashboardPage() {
       <div className="max-w-6xl mx-auto px-4 py-10">
         <div className="flex items-start justify-between mb-10">
           <div>
+            <div className="mb-3 empty:hidden">
+              <PreviewBadge />
+            </div>
             <p className="text-xs font-semibold text-violet-400 uppercase tracking-wider mb-1">
               CARES Assessment
             </p>
