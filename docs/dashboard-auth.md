@@ -200,7 +200,10 @@ fields and non-stable IDs; CORS preflight from another site gets no
 ## Deploying changes to this function
 
 ```sh
-supabase functions deploy get-dashboard-data
+supabase functions deploy get-dashboard-data --no-verify-jwt
 ```
 
-Keep JWT verification on (the default). Run the test script afterwards.
+`--no-verify-jwt` is intentional: this project uses the new API keys
+(`sb_publishable_…`), which the gateway's legacy JWT check doesn't
+understand. The function does its own, stricter check (`auth.getUser` +
+`aal2` + `dashboard_users`). Run the test script after every deploy.
