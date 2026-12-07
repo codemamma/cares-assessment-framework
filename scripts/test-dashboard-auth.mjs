@@ -25,7 +25,7 @@ const FN_URL = env.TEST_FN_URL || `${SUPABASE_URL}/functions/v1/get-dashboard-da
 const PROD_ORIGIN = env.TEST_PROD_ORIGIN || "https://cares-assessment-framework.vercel.app";
 const PREVIEW_ORIGIN =
   env.TEST_PREVIEW_ORIGIN ||
-  "https://cares-assessment-framework-git-fix-dashboard-auth-codemammas-projects.vercel.app";
+  "https://cares-assessment-framework-git-fix-d-3adba5-codemammas-projects.vercel.app";
 const EVIL_ORIGIN = "https://evil.example.com";
 
 for (const k of ["TEST_EMAIL", "TEST_PASSWORD", "TEST_TOTP_SECRET", "OUTSIDER_EMAIL", "OUTSIDER_PASSWORD", "OUTSIDER_TOTP_SECRET"]) {

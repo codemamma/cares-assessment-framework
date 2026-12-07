@@ -104,7 +104,7 @@ Either:
   ```
 
   Before the auth pages are on production, use the preview URL instead, e.g.
-  `--redirect-to https://cares-assessment-framework-git-fix-dashboard-auth-codemammas-projects.vercel.app/auth/set-password`.
+  `--redirect-to https://cares-assessment-framework-git-fix-d-3adba5-codemammas-projects.vercel.app/auth/set-password`.
 
 - **Supabase dashboard:** Authentication → Users → **Invite user** → enter the
   email. The link goes to the Site URL, so this only works once the auth pages
