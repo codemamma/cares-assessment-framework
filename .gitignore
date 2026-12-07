@@ -14,3 +14,7 @@ build/
 
 # Supabase temp files
 supabase/.temp/
+
+# local env files (service-role key for scripts)
+.env.*
+!.env.example
