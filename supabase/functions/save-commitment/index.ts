@@ -4,6 +4,12 @@ import { isForeignBrowserRequest, json, preflight } from "../_shared/cors.ts";
 import { cleanText, clientIp, escapeHtml, isUuid } from "../_shared/validate.ts";
 import { allow, HOUR } from "../_shared/ratelimit.ts";
 import { isCareCategoryKey } from "../_shared/cares-content.ts";
+import {
+  unsubscribeFooterHtml,
+  unsubscribeHeaders,
+  unsubscribeLinks,
+  type UnsubscribeLinks,
+} from "../_shared/unsubscribe.ts";
 
 const MAX_TEXT = 1000;
 const IP_LIMIT = { bucket: "commit_ip", windowSeconds: HOUR, max: 300 };
@@ -24,6 +30,7 @@ function buildCommitmentEmailHtml(params: {
   support: string;
   supabaseUrl: string;
   assessmentId: string;
+  unsubscribe: UnsubscribeLinks | null;
 }): string {
   const { focus_area, practice, measure, support, supabaseUrl, assessmentId } = params;
   const focusLabel = DIMENSION_LABELS[focus_area] ?? focus_area;
@@ -123,7 +130,7 @@ function buildCommitmentEmailHtml(params: {
             <td style="padding-top:24px;text-align:center;border-top:1px solid #1e293b;">
               <p style="margin:0;color:#475569;font-size:12px;line-height:1.6;">
                 This was generated from your CARES Leadership Assessment.<br />
-                You're receiving this because you submitted a commitment to growth.
+                You're receiving this because you submitted a commitment to growth.${unsubscribeFooterHtml(params.unsubscribe)}
               </p>
             </td>
           </tr>
@@ -216,11 +223,13 @@ Deno.serve(async (req: Request) => {
     const isFirstSave = !existing;
     const resendApiKey = Deno.env.get("RESEND_API_KEY");
     if (isFirstSave && resendApiKey && assessment.email) {
+      const links = await unsubscribeLinks(assessmentId);
       const emailHtml = buildCommitmentEmailHtml({
         email: assessment.email,
         ...values,
         supabaseUrl: Deno.env.get("SUPABASE_URL")!,
         assessmentId,
+        unsubscribe: links,
       });
 
       const emailResponse = await fetch("https://api.resend.com/emails", {
@@ -235,6 +244,7 @@ Deno.serve(async (req: Request) => {
           reply_to: "saby@scaretocares.com",
           subject: "Re: Your CARES Leadership Report",
           html: emailHtml,
+          headers: unsubscribeHeaders(links),
         }),
       });
 
