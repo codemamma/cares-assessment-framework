@@ -14,7 +14,21 @@ interface SubmitAssessmentParams {
   categoryScores: CategoryScore[];
 }
 
-export async function submitAssessment(params: SubmitAssessmentParams): Promise<string | null> {
+/**
+ * Tells the server this page's email step showed the follow-up consent
+ * wording (src/components/results/EmailGate.tsx). Must match
+ * FOLLOW_UP_CONSENT_VERSION in send-assessment-report; change both if that
+ * wording changes materially.
+ */
+export const FOLLOW_UP_CONSENT_VERSION = "2026-12-v1";
+
+export interface SubmitAssessmentResult {
+  assessmentId: string | null;
+  /** null = sent; otherwise why the report email was not sent. */
+  failure: null | "rate_limited" | "failed";
+}
+
+export async function submitAssessment(params: SubmitAssessmentParams): Promise<SubmitAssessmentResult> {
   const supabaseUrl = import.meta.env.VITE_SUPABASE_URL;
   const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY;
 
@@ -36,6 +50,7 @@ export async function submitAssessment(params: SubmitAssessmentParams): Promise<
       max: c.max,
       percentage: c.percentage,
     })),
+    followUpConsent: FOLLOW_UP_CONSENT_VERSION,
   };
 
   try {
@@ -51,12 +66,12 @@ export async function submitAssessment(params: SubmitAssessmentParams): Promise<
 
     if (res.ok) {
       const data = await res.json();
-      return data.assessmentId ?? null;
+      return { assessmentId: data.assessmentId ?? null, failure: null };
     }
-    return null;
+    return { assessmentId: null, failure: res.status === 429 ? "rate_limited" : "failed" };
   } catch (err) {
     console.error("Failed to submit assessment:", err);
-    return null;
+    return { assessmentId: null, failure: "failed" };
   }
 }
 

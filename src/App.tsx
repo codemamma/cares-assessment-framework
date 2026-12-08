@@ -11,6 +11,7 @@ const DashboardRoute = lazy(() => import('@/pages/DashboardRoute'))
 const LoginPage = lazy(() => import('@/pages/LoginPage'))
 const MfaPage = lazy(() => import('@/pages/MfaPage'))
 const SetPasswordPage = lazy(() => import('@/pages/SetPasswordPage'))
+const UnsubscribePage = lazy(() => import('@/pages/UnsubscribePage'))
 
 const loading = <div className="min-h-screen bg-[#07111f]" />
 
@@ -25,6 +26,7 @@ export default function App() {
         <Route path="/login" element={<Suspense fallback={loading}><LoginPage /></Suspense>} />
         <Route path="/login/mfa" element={<Suspense fallback={loading}><MfaPage /></Suspense>} />
         <Route path="/auth/set-password" element={<Suspense fallback={loading}><SetPasswordPage /></Suspense>} />
+        <Route path="/unsubscribe" element={<Suspense fallback={loading}><UnsubscribePage /></Suspense>} />
       </Routes>
       <Footer />
     </>

@@ -1,5 +1,6 @@
 import { DashboardData } from "@/types/dashboard";
 import { dimensionLabel, actionLabel, formatDate } from "@/lib/dashboard";
+import { ContactStatusBadge } from "./ContactStatusBadge";
 
 interface Props {
   leads: DashboardData["leads"];
@@ -62,7 +63,7 @@ export function LeadsTable({ leads }: Props) {
       </h2>
 
       <div className="overflow-x-auto -mx-6 px-6">
-        <table className="w-full text-sm border-collapse min-w-[760px]">
+        <table className="w-full text-sm border-collapse min-w-[880px]">
           <thead>
             <tr className="border-b border-slate-800">
               <th className="text-left text-xs font-semibold text-slate-500 uppercase tracking-wider pb-3 pr-4">
@@ -79,6 +80,9 @@ export function LeadsTable({ leads }: Props) {
               </th>
               <th className="text-left text-xs font-semibold text-slate-500 uppercase tracking-wider pb-3 pr-4">
                 Last Action
+              </th>
+              <th className="text-left text-xs font-semibold text-slate-500 uppercase tracking-wider pb-3 pr-4">
+                Contact
               </th>
               <th className="text-left text-xs font-semibold text-slate-500 uppercase tracking-wider pb-3">
                 Date
@@ -119,6 +123,9 @@ export function LeadsTable({ leads }: Props) {
                 </td>
                 <td className={`py-3 pr-4 text-xs font-medium ${actionBadge(lead.last_action)}`}>
                   {actionLabel(lead.last_action)}
+                </td>
+                <td className="py-3 pr-4">
+                  <ContactStatusBadge status={lead.contact_status} />
                 </td>
                 <td className="py-3 text-slate-500 text-xs tabular-nums whitespace-nowrap">
                   {formatDate(lead.created_at)}

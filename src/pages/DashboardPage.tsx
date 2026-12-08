@@ -12,6 +12,7 @@ import { ActionInsights } from "@/components/dashboard/ActionInsights";
 import { LeadsTable } from "@/components/dashboard/LeadsTable";
 import { SummaryStrip } from "@/components/dashboard/SummaryStrip";
 import { HighIntentLeads } from "@/components/dashboard/HighIntentLeads";
+import { FollowUpReminders } from "@/components/dashboard/FollowUpReminders";
 
 export default function DashboardPage() {
   const navigate = useNavigate();
@@ -114,6 +115,10 @@ export default function DashboardPage() {
             </div>
 
             <ActionInsights actions={data.actions} />
+
+            {data.followUpReminders && (
+              <FollowUpReminders reminders={data.followUpReminders} contact={data.contact} />
+            )}
 
             <HighIntentLeads leads={data.leads} />
 

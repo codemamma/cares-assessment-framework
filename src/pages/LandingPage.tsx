@@ -184,9 +184,6 @@ export default function LandingPage() {
         </div>
 
         <div className="text-center">
-          <p className="text-slate-500 text-sm mb-6">
-            No account needed. Your email is only used to send your report and roadmap — nothing else.
-          </p>
           <Link
             to="/assessment"
             className="inline-flex items-center gap-2 bg-gradient-to-r from-purple-600 to-purple-500 hover:from-purple-500 hover:to-purple-400 text-white font-bold px-10 py-4 rounded-2xl text-lg transition-all duration-200 shadow-xl shadow-purple-900/40 hover:scale-105"
