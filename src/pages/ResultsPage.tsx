@@ -59,6 +59,8 @@ export default function ResultsPage() {
   // email: only used to prefill Calendly; comes from this browser, never from
   // the server (fetch-assessment no longer returns it).
   const [unlocked, setUnlocked] = useState(false)
+  const [sendFailure, setSendFailure] = useState<null | 'rate_limited' | 'failed'>(null)
+  const [retrying, setRetrying] = useState(false)
   const [email, setEmail] = useState<string | null>(null)
   const [assessmentId, setAssessmentId] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
@@ -115,41 +117,53 @@ export default function ResultsPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
+  async function sendReport(submittedEmail: string, submittedRole: string, submittedName: string) {
+    if (!results) return
+    const lowestKey = results.lowestCategory.key
+    const recs = recommendationsByCategory[lowestKey]
+    const roadmapSteps = recs?.recommendations.slice(0, 3) ?? []
+    const recommendedChapters = getReadingList(lowestKey)
+
+    const { assessmentId: id, failure } = await submitAssessment({
+      email: submittedEmail,
+      role: submittedRole,
+      name: submittedName || null,
+      overall_score: results.normalizedScore,
+      raw_score: results.rawScore,
+      score_band: results.scoreBand.label,
+      lowest_dimension: results.lowestCategory.key,
+      strongest_dimension: results.highestCategory.key,
+      roadmap_steps: roadmapSteps,
+      recommended_chapters: recommendedChapters,
+      categoryScores: results.categoryScores,
+    })
+
+    setSendFailure(failure)
+    if (id) {
+      setAssessmentId(id)
+      saveAssessmentId(id)
+      setSearchParams({ id }, { replace: true })
+    }
+  }
+
   async function handleEmailUnlock(submittedEmail: string, submittedRole: string, submittedName: string) {
     setEmail(submittedEmail)
     setUnlocked(true)
     saveEmailCapture({ firstName: submittedName, email: submittedEmail, role: submittedRole, company: '' })
 
-    if (results) {
-      const lowestKey = results.lowestCategory.key
-      const recs = recommendationsByCategory[lowestKey]
-      const roadmapSteps = recs?.recommendations.slice(0, 3) ?? []
-      const recommendedChapters = getReadingList(lowestKey)
-
-      const id = await submitAssessment({
-        email: submittedEmail,
-        role: submittedRole,
-        name: submittedName || null,
-        overall_score: results.normalizedScore,
-        raw_score: results.rawScore,
-        score_band: results.scoreBand.label,
-        lowest_dimension: results.lowestCategory.key,
-        strongest_dimension: results.highestCategory.key,
-        roadmap_steps: roadmapSteps,
-        recommended_chapters: recommendedChapters,
-        categoryScores: results.categoryScores,
-      })
-
-      if (id) {
-        setAssessmentId(id)
-        saveAssessmentId(id)
-        setSearchParams({ id }, { replace: true })
-      }
-    }
+    await sendReport(submittedEmail, submittedRole, submittedName)
 
     setTimeout(() => {
       document.getElementById('roadmap-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
     }, 100)
+  }
+
+  async function retrySend() {
+    const saved = loadEmailCapture()
+    if (!saved?.email) return
+    setRetrying(true)
+    await sendReport(saved.email, saved.role ?? '', saved.firstName ?? '')
+    setRetrying(false)
   }
 
   function handleRetake() {
@@ -216,6 +230,20 @@ export default function ResultsPage() {
             <EmailGate onUnlock={handleEmailUnlock} />
           ) : (
             <div id="roadmap-section" className="space-y-12">
+              {sendFailure && (
+                <div role="status" className="bg-amber-950/40 border border-amber-800/50 rounded-xl px-5 py-4 text-amber-200 text-sm leading-relaxed">
+                  {sendFailure === 'rate_limited'
+                    ? "Lots of people are requesting reports right now, so we couldn't email yours yet. Your full report is below. Please try again in a few minutes for the email copy."
+                    : "We couldn't email your report just now. Your full report is below. Please try again later for the email copy."}
+                  <button
+                    onClick={retrySend}
+                    disabled={retrying}
+                    className="block mt-3 text-amber-100 underline underline-offset-2 font-semibold disabled:opacity-60"
+                  >
+                    {retrying ? 'Sending…' : 'Try sending my report again'}
+                  </button>
+                </div>
+              )}
               <div>
                 <p className="text-xs font-semibold text-slate-500 uppercase tracking-wider mb-2">
                   Development Roadmap

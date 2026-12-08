@@ -82,7 +82,7 @@ export function EmailGate({ onUnlock }: EmailGateProps) {
       </form>
 
       <p className="text-slate-600 text-xs mt-3">
-        This is only to send you your assessment report and roadmap. No subscription.
+        Enter your email to get your full report. We'll also send you a few follow-up tips over the next month to help you put CARES into practice. Unsubscribe anytime.
       </p>
     </div>
   );
