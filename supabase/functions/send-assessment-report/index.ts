@@ -4,6 +4,12 @@ import { isForeignBrowserRequest, json, preflight } from "../_shared/cors.ts";
 import { cleanText, clientIp, escapeHtml, isEmail, isUuid } from "../_shared/validate.ts";
 import { allow, DAY, HOUR } from "../_shared/ratelimit.ts";
 import {
+  unsubscribeFooterHtml,
+  unsubscribeHeaders,
+  unsubscribeLinks,
+  type UnsubscribeLinks,
+} from "../_shared/unsubscribe.ts";
+import {
   type CareCategoryKey,
   deriveReport,
   isCareCategoryKey,
@@ -29,6 +35,10 @@ import {
 const REPORT_IP_LIMIT = { bucket: "report_ip", windowSeconds: HOUR, max: 300 };
 const REPORT_EMAIL_LIMIT = { bucket: "report_email", windowSeconds: DAY, max: 3 };
 const RESEND_ID_LIMIT = { bucket: "report_resend_id", windowSeconds: DAY, max: 3 };
+
+// The website sends this when its email step showed the follow-up consent
+// wording. Change it if that wording changes materially.
+const FOLLOW_UP_CONSENT_VERSION = "2026-12-v1";
 
 const MAX_NAME = 80;
 const MAX_ROLE = 100;
@@ -63,6 +73,7 @@ function buildEmailHtml(params: {
   commitment: { focus_area: string; practice: string; measure: string; support: string } | null;
   assessmentId: string;
   supabaseUrl: string;
+  unsubscribe: UnsubscribeLinks | null;
 }): string {
   const {
     overall_score,
@@ -292,7 +303,7 @@ function buildEmailHtml(params: {
             <td style="padding-top:24px;text-align:center;border-top:1px solid #1e293b;">
               <p style="margin:0;color:#475569;font-size:12px;line-height:1.6;">
                 This report was generated from your CARES Leadership Assessment.<br />
-                You're receiving this because you requested your results.
+                You're receiving this because you requested your results.${unsubscribeFooterHtml(params.unsubscribe)}
               </p>
             </td>
           </tr>
@@ -307,7 +318,7 @@ function buildEmailHtml(params: {
 
 type EmailData = Parameters<typeof buildEmailHtml>[0];
 
-async function sendReportEmail(to: string, html: string): Promise<boolean> {
+async function sendReportEmail(to: string, html: string, links: UnsubscribeLinks | null): Promise<boolean> {
   const resendApiKey = Deno.env.get("RESEND_API_KEY");
   if (!resendApiKey) {
     console.error("RESEND_API_KEY not configured");
@@ -325,6 +336,7 @@ async function sendReportEmail(to: string, html: string): Promise<boolean> {
       reply_to: "saby@scaretocares.com",
       subject: "Your CARES Leadership Report",
       html,
+      headers: unsubscribeHeaders(links),
     }),
   });
   if (!res.ok) console.error("Report email send failed, status", res.status);
@@ -403,9 +415,10 @@ async function resendExisting(req: Request, supabase: SupabaseClient, assessment
     commitment: commitment ?? null,
     assessmentId,
     supabaseUrl: Deno.env.get("SUPABASE_URL")!,
+    unsubscribe: await unsubscribeLinks(assessmentId),
   };
 
-  if (!(await sendReportEmail(assessment.email, buildEmailHtml(data)))) {
+  if (!(await sendReportEmail(assessment.email, buildEmailHtml(data), data.unsubscribe))) {
     await supabase.from("assessments").update({ report_sent: false }).eq("id", assessmentId);
     return json(req, { error: "Failed to send email" }, 500);
   }
@@ -455,6 +468,15 @@ async function createAndSend(req: Request, supabase: SupabaseClient, body: Recor
     return json(req, { error: "Too many requests" }, 429);
   }
 
+  // Follow-up consent: only readers whose page showed the consent wording,
+  // after FOLLOW_UPS_START_AT (unset = nobody). An address that unsubscribed
+  // before stays unsubscribed on a retake.
+  const { data: wasUnsubscribed } = await supabase.rpc("email_is_unsubscribed", { p_email: email });
+  const unsubscribed = wasUnsubscribed === true;
+  const startAt = Date.parse(Deno.env.get("FOLLOW_UPS_START_AT") ?? "");
+  const followUpEligible = body.followUpConsent === FOLLOW_UP_CONSENT_VERSION &&
+    Number.isFinite(startAt) && Date.now() >= startAt && !unsubscribed;
+
   const { data: inserted, error: insertError } = await supabase
     .from("assessments")
     .insert({
@@ -471,6 +493,9 @@ async function createAndSend(req: Request, supabase: SupabaseClient, body: Recor
       recommended_chapters: report.recommended_chapters,
       report_sent: false,
       completed_at: new Date().toISOString(),
+      follow_up_eligible: followUpEligible,
+      unsubscribed,
+      unsubscribed_at: unsubscribed ? new Date().toISOString() : null,
     })
     .select("id")
     .single();
@@ -486,6 +511,7 @@ async function createAndSend(req: Request, supabase: SupabaseClient, body: Recor
   );
   if (scoresError) console.error("Insert category scores failed:", scoresError.message);
 
+  const links = await unsubscribeLinks(assessmentId);
   const html = buildEmailHtml({
     email,
     overall_score: report.overall_score,
@@ -498,9 +524,10 @@ async function createAndSend(req: Request, supabase: SupabaseClient, body: Recor
     commitment: null,
     assessmentId,
     supabaseUrl: Deno.env.get("SUPABASE_URL")!,
+    unsubscribe: links,
   });
 
-  if (!(await sendReportEmail(email, html))) {
+  if (!(await sendReportEmail(email, html, links))) {
     return json(req, { error: "Failed to send email" }, 500);
   }
 
