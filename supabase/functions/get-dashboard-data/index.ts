@@ -124,7 +124,35 @@ type Lead = {
   strongest_dimension: string;
   last_action: string | null;
   created_at: string;
+  contact_status: ContactStatus;
 };
+
+/**
+ * follow_up_ok: the reader agreed to follow-ups on the email step.
+ * report_only:  signed up before the consent wording (or without it): they
+ *               asked for their report only.
+ * unsubscribed: do not contact.
+ */
+type ContactStatus = "follow_up_ok" | "report_only" | "unsubscribed";
+
+type FollowUpReminder = {
+  id: string;
+  email: string;
+  name: string | null;
+  overall_score: number;
+  reasons: string[];
+  last_signal_at: string;
+  contact_status: ContactStatus;
+};
+
+function maskReminders(rows: FollowUpReminder[]): FollowUpReminder[] {
+  return rows.map((r) => ({
+    ...r,
+    id: crypto.randomUUID(),
+    email: maskEmail(r.email) ?? "",
+    name: maskName(r.name),
+  }));
+}
 
 function maskLeads(leads: Lead[]): Lead[] {
   return leads.map((l) => ({
@@ -137,6 +165,7 @@ function maskLeads(leads: Lead[]): Lead[] {
     strongest_dimension: l.strongest_dimension,
     last_action: l.last_action,
     created_at: l.created_at,
+    contact_status: l.contact_status,
   }));
 }
 
@@ -212,6 +241,7 @@ Deno.serve(async (req: Request) => {
     const data = await buildDashboardData(supabase);
     if (role === "test") {
       data.leads = maskLeads(data.leads);
+      data.followUpReminders = maskReminders(data.followUpReminders);
     }
     return json(data, 200, origin);
   } catch (err) {
@@ -231,7 +261,7 @@ async function buildDashboardData(supabase: SupabaseClient) {
     ] = await Promise.all([
       supabase
         .from("assessments")
-        .select("id, email, name, overall_score, score_band, lowest_dimension, strongest_dimension, completed_at, created_at")
+        .select("id, email, name, overall_score, score_band, lowest_dimension, strongest_dimension, completed_at, created_at, follow_up_eligible, unsubscribed")
         .order("created_at", { ascending: false }),
       supabase
         .from("assessment_actions")
@@ -364,6 +394,47 @@ async function buildDashboardData(supabase: SupabaseClient) {
       }
     }
 
+    const contactStatus = (a: { unsubscribed?: boolean | null; follow_up_eligible?: boolean | null }): ContactStatus =>
+      a.unsubscribed ? "unsubscribed" : a.follow_up_eligible ? "follow_up_ok" : "report_only";
+
+    const withEmail = allAssessments.filter((a) => a.email && a.email.length > 0);
+    const contact = {
+      followUpOk: withEmail.filter((a) => contactStatus(a) === "follow_up_ok").length,
+      reportOnly: withEmail.filter((a) => contactStatus(a) === "report_only").length,
+      unsubscribed: withEmail.filter((a) => contactStatus(a) === "unsubscribed").length,
+    };
+
+    // Follow-up reminders: readers who showed interest Saby may want to
+    // follow up on personally. Unsubscribed readers are left out.
+    const SIGNALS: Record<string, string> = {
+      strategy_session: "Clicked Book Free Session",
+      strategy_session_clicked: "Clicked Book Free Session",
+      commitment: "Saved a commitment",
+      org_assessment: "Asked about a team assessment",
+      org_assessment_interest: "Asked about a team assessment",
+    };
+    const signalsByAssessment: Record<string, { reasons: Set<string>; last: string }> = {};
+    for (const action of allActions) {
+      const reason = SIGNALS[action.action_type];
+      if (!reason || !action.assessment_id) continue;
+      const entry = signalsByAssessment[action.assessment_id] ??= { reasons: new Set(), last: action.created_at };
+      entry.reasons.add(reason);
+      if (action.created_at > entry.last) entry.last = action.created_at;
+    }
+    const followUpReminders: FollowUpReminder[] = allAssessments
+      .filter((a) => signalsByAssessment[a.id] && a.email && contactStatus(a) !== "unsubscribed")
+      .map((a) => ({
+        id: a.id,
+        email: a.email,
+        name: a.name ?? null,
+        overall_score: a.overall_score,
+        reasons: [...signalsByAssessment[a.id].reasons],
+        last_signal_at: signalsByAssessment[a.id].last,
+        contact_status: contactStatus(a),
+      }))
+      .sort((x, y) => (x.last_signal_at < y.last_signal_at ? 1 : -1))
+      .slice(0, 25);
+
     const leads: Lead[] = allAssessments.slice(0, 50).map((a) => ({
       id: a.id,
       email: a.email,
@@ -374,6 +445,7 @@ async function buildDashboardData(supabase: SupabaseClient) {
       strongest_dimension: a.strongest_dimension,
       last_action: actionsByAssessment[a.id]?.type ?? null,
       created_at: a.created_at,
+      contact_status: contactStatus(a),
     }));
 
     return {
@@ -416,5 +488,7 @@ async function buildDashboardData(supabase: SupabaseClient) {
         topActionRate,
       },
       leads,
+      contact,
+      followUpReminders,
     };
 }
