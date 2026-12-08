@@ -4,11 +4,16 @@
 //
 //   node --env-file=.env.dashboard scripts/test-edge-functions.mjs [--only=group,group]
 //
-// Groups: redirect, track, commitment, report, fetch, cors   (default: all)
+// Groups: redirect, track, commitment, report, fetch, cors, consent, unsubscribe
+//         (default: all)
 //
 // Env: SUPABASE_URL, SUPABASE_ANON_KEY, SUPABASE_SERVICE_ROLE_KEY
 //      E2E_EMAIL_BASE   optional, default manishay1985+cares-e2e@gmail.com
 //      TEST_PROD_ORIGIN optional, default https://cares-assessment-framework.vercel.app
+//      UNSUBSCRIBE_SECRET  needed by the unsubscribe group (same value as the
+//                          Supabase secret); the group is skipped without it
+//      E2E_EXPECT_ELIGIBLE "1" once FOLLOW_UPS_START_AT is set and past;
+//                          default "0" (consented readers not yet eligible)
 //
 // What it leaves behind: nothing. Every assessment it creates (and its scores,
 // commitment and clicks) is deleted at the end, and so are the rate-limit
@@ -17,9 +22,11 @@
 // Emails it sends (all to plus-addresses of E2E_EMAIL_BASE):
 //   report group:     3 report emails
 //   commitment group: 1 commitment email (the first save only)
+//   consent group:    3 report emails
 // Check them by hand: they should look exactly like real ones, and the
 // commitment email must show "<b>hi</b><script>…" as literal text.
 
+import { createHmac } from "node:crypto";
 import { createClient } from "@supabase/supabase-js";
 
 const env = process.env;
@@ -77,11 +84,12 @@ async function bodyOf(res) {
   }
 }
 
-async function makeAssessment(tag) {
+async function makeAssessment(tag, extra = {}) {
   const id = crypto.randomUUID();
   const { error } = await db.from("assessments").insert({
     id,
     email: e2eEmail(tag),
+    ...extra,
     role: "E2E test",
     name: "E2E",
     overall_score: 55,
@@ -304,7 +312,7 @@ async function fetchGroup() {
 
 async function corsGroup() {
   console.log("\n# CORS on browser-facing functions");
-  for (const name of ["fetch-assessment", "send-assessment-report", "save-commitment", "track-action"]) {
+  for (const name of ["fetch-assessment", "send-assessment-report", "save-commitment", "track-action", "unsubscribe"]) {
     await check(`${name}: preflight from another site → no Allow-Origin`, async () => {
       const r = await fn(name, { method: "OPTIONS", origin: EVIL_ORIGIN });
       expect(!r.headers.get("access-control-allow-origin"), `got ${r.headers.get("access-control-allow-origin")}`);
@@ -319,6 +327,84 @@ async function corsGroup() {
   }
 }
 
+async function consentGroup() {
+  console.log("\n# follow-up consent (send-assessment-report)");
+  const expectEligible = env.E2E_EXPECT_ELIGIBLE === "1";
+  const row = async (id) => (await db.from("assessments").select("follow_up_eligible, unsubscribed, unsubscribed_at").eq("id", id).single()).data;
+  const send = async (email, extra) => {
+    const b = await expectStatus(await fn("send-assessment-report", { body: reportPayload(email, [10, 11, 12, 13, 14], extra) }), 200);
+    created.add(b.assessmentId);
+    return b.assessmentId;
+  };
+  await check("page without the consent wording → not eligible", async () => {
+    const r = await row(await send(e2eEmail("noconsent"), {}));
+    expect(r.follow_up_eligible === false && r.unsubscribed === false, JSON.stringify(r));
+  });
+  await check(`page with the consent wording → eligible = ${expectEligible}`, async () => {
+    const r = await row(await send(e2eEmail("consent"), { followUpConsent: "2026-12-v1" }));
+    expect(r.follow_up_eligible === expectEligible, JSON.stringify(r));
+  });
+  await check("retake by an unsubscribed address → stays unsubscribed, not eligible", async () => {
+    const email = e2eEmail("wasunsub");
+    await makeAssessment("wasunsub", { unsubscribed: true, unsubscribed_at: new Date().toISOString() });
+    const r = await row(await send(email.toUpperCase().replace(/@.*/, "") + "@" + domain, { followUpConsent: "2026-12-v1" }));
+    expect(r.unsubscribed === true && r.follow_up_eligible === false && r.unsubscribed_at, JSON.stringify(r));
+  });
+}
+
+async function unsubscribeGroup() {
+  console.log("\n# unsubscribe");
+  const secret = env.UNSUBSCRIBE_SECRET;
+  if (!secret) {
+    console.log("SKIP  UNSUBSCRIBE_SECRET not in the env file");
+    return;
+  }
+  const token = (id) => createHmac("sha256", secret).update("unsubscribe:v1:" + id.toLowerCase()).digest("base64url");
+  const status = async (id) => (await db.from("assessments").select("unsubscribed, unsubscribed_at").eq("id", id).single()).data;
+  const a1 = await makeAssessment("unsub");
+  const a2 = await makeAssessment("unsub"); // same reader, retake
+  const other = await makeAssessment("unsub-other");
+  // same address in different case
+  await db.from("assessments").update({ email: e2eEmail("unsub").toUpperCase().replace(/@.*/, "") + "@" + domain }).eq("id", a2);
+
+  await check("tampered link → 400, nothing changed", async () => {
+    await expectStatus(await fn("unsubscribe", { body: { assessmentId: a1, token: token(other) } }), 400);
+    expect((await status(a1)).unsubscribed === false, "changed");
+  });
+  await check("page request from another site → 403", async () => {
+    await expectStatus(await fn("unsubscribe", { body: { assessmentId: a1, token: token(a1) }, origin: EVIL_ORIGIN }), 403);
+  });
+  await check("confirm on the page → 200; every row with that address unsubscribed, others not", async () => {
+    const b = await expectStatus(await fn("unsubscribe", { body: { assessmentId: a1, token: token(a1) } }), 200);
+    expect(b.ok === true && b.alreadyUnsubscribed === false, JSON.stringify(b));
+    const [s1, s2, so] = [await status(a1), await status(a2), await status(other)];
+    expect(s1.unsubscribed && s1.unsubscribed_at && s2.unsubscribed, "same reader not fully unsubscribed");
+    expect(so.unsubscribed === false, "another reader was unsubscribed");
+  });
+  await check("second time → 200, already unsubscribed", async () => {
+    const b = await expectStatus(await fn("unsubscribe", { body: { assessmentId: a2, token: token(a2) } }), 200);
+    expect(b.alreadyUnsubscribed === true, JSON.stringify(b));
+  });
+  await check("one-click POST from a mail app (no key, no origin) → 200", async () => {
+    const r = await fetch(`${URL_BASE}/functions/v1/unsubscribe?id=${other}&t=${encodeURIComponent(token(other))}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: "List-Unsubscribe=One-Click",
+    });
+    expect(r.status === 200, `status ${r.status} ${await r.text()}`);
+    expect((await status(other)).unsubscribed === true, "not unsubscribed");
+  });
+  await check("GET of the one-click link → 302 to the confirm page", async () => {
+    const r = await fetch(`${URL_BASE}/functions/v1/unsubscribe?id=${a1}&t=${encodeURIComponent(token(a1))}`, { redirect: "manual" });
+    const loc = r.headers.get("location") || "";
+    expect(r.status === 302 && /\/unsubscribe\?id=/.test(loc) && loc.startsWith("https://"), `status ${r.status} → ${loc}`);
+  });
+  await check("valid link for a deleted assessment → 200", async () => {
+    const ghost = crypto.randomUUID();
+    await expectStatus(await fn("unsubscribe", { body: { assessmentId: ghost, token: token(ghost) } }), 200);
+  });
+}
+
 // ---------- run ----------
 console.log(`Functions: ${URL_BASE}/functions/v1\nRun id: ${RUN}${only.length ? `\nOnly: ${only.join(", ")}` : ""}`);
 try {
@@ -328,6 +414,8 @@ try {
   if (want("report")) await reportGroup();
   if (want("fetch")) await fetchGroup();
   if (want("cors")) await corsGroup();
+  if (want("consent")) await consentGroup();
+  if (want("unsubscribe")) await unsubscribeGroup();
 } finally {
   // Clean up everything this run created.
   const ids = [...created];
@@ -335,7 +423,7 @@ try {
     await db.from("assessment_actions").delete().in("assessment_id", ids);
     await db.from("assessments").delete().in("id", ids); // cascades scores + commitments
   }
-  const { data: leftover } = await db.from("assessments").select("id").like("email", `${local}-${RUN}%`);
+  const { data: leftover } = await db.from("assessments").select("id").ilike("email", `${local}-${RUN}%`);
   if (leftover?.length) await db.from("assessments").delete().in("id", leftover.map((r) => r.id));
   await db.from("rate_limit_hits").delete().gte("created_at", startedAt);
   console.log(`\nCleaned up ${ids.length + (leftover?.length ?? 0)} test assessment(s) and this run's rate-limit counters.`);
