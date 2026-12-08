@@ -1,18 +1,37 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
-import { createClient } from "npm:@supabase/supabase-js@2";
+import { createClient, type SupabaseClient } from "npm:@supabase/supabase-js@2";
+import { isForeignBrowserRequest, json, preflight } from "../_shared/cors.ts";
+import { cleanText, clientIp, escapeHtml, isEmail, isUuid } from "../_shared/validate.ts";
+import { allow, DAY, HOUR } from "../_shared/ratelimit.ts";
+import {
+  type CareCategoryKey,
+  deriveReport,
+  isCareCategoryKey,
+  MAX_DIMENSION_RAW,
+  MIN_DIMENSION_RAW,
+  CARES_DIMENSIONS,
+} from "../_shared/cares-content.ts";
 
-const corsHeaders = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Client-Info, Apikey",
-};
+// Sends a reader their CARES report.
+//
+// Normal flow (no assessmentId): the website sends the reader's email, name,
+// role and five dimension totals. The server validates them, computes
+// EVERYTHING else itself (score, band, roadmap, chapters) from
+// _shared/cares-content.ts, stores the assessment and emails the report.
+// Text sent by the browser never reaches the email.
+//
+// Re-send (assessmentId): only for an assessment whose report was never sent
+// (a retry after a failed send). The website does not use this today.
 
-function json(data: unknown, status = 200) {
-  return new Response(JSON.stringify(data), {
-    status,
-    headers: { ...corsHeaders, "Content-Type": "application/json" },
-  });
-}
+// Per-IP limits are set for a full room on one venue Wi-Fi (everyone shares
+// one address), so they only stop floods. The per-recipient limit is the
+// real guard against emailing strangers.
+const REPORT_IP_LIMIT = { bucket: "report_ip", windowSeconds: HOUR, max: 300 };
+const REPORT_EMAIL_LIMIT = { bucket: "report_email", windowSeconds: DAY, max: 3 };
+const RESEND_ID_LIMIT = { bucket: "report_resend_id", windowSeconds: DAY, max: 3 };
+
+const MAX_NAME = 80;
+const MAX_ROLE = 100;
 
 const RETAKE_URL = "https://cares-assessment-framework.vercel.app/assessment";
 
@@ -58,16 +77,19 @@ function buildEmailHtml(params: {
     supabaseUrl,
   } = params;
 
-  const lowestLabel = DIMENSION_LABELS[lowest_dimension] ?? lowest_dimension;
-  const strongestLabel = DIMENSION_LABELS[strongest_dimension] ?? strongest_dimension;
+  // Stored rows may predate server-side validation: escape everything textual.
+  const lowestLabel = escapeHtml(DIMENSION_LABELS[lowest_dimension] ?? lowest_dimension);
+  const strongestLabel = escapeHtml(DIMENSION_LABELS[strongest_dimension] ?? strongest_dimension);
+  const bandLabel = escapeHtml(score_band);
+  const overallScore = Number(overall_score) || 0;
 
   const categoryRows = categoryScores
     .map(
       (c) => `
       <tr>
-        <td style="padding:8px 0;color:#cbd5e1;font-size:13px;width:200px;">${c.label}</td>
+        <td style="padding:8px 0;color:#cbd5e1;font-size:13px;width:200px;">${escapeHtml(c.label)}</td>
         <td style="padding:8px 0;">${scoreBarHtml(c.percentage)}</td>
-        <td style="padding:8px 0;color:#94a3b8;font-size:12px;text-align:right;padding-left:12px;">${c.percentage}%</td>
+        <td style="padding:8px 0;color:#94a3b8;font-size:12px;text-align:right;padding-left:12px;">${Number(c.percentage) || 0}%</td>
       </tr>`
     )
     .join("");
@@ -79,7 +101,7 @@ function buildEmailHtml(params: {
         <td style="padding:10px 0;vertical-align:top;width:28px;">
           <span style="display:inline-block;width:26px;height:26px;border-radius:50%;background:#3b1d8a;color:#c4b5fd;font-size:12px;font-weight:700;text-align:center;line-height:26px;">${i + 1}</span>
         </td>
-        <td style="padding:10px 0 10px 10px;color:#cbd5e1;font-size:13px;line-height:1.6;">${step}</td>
+        <td style="padding:10px 0 10px 10px;color:#cbd5e1;font-size:13px;line-height:1.6;">${escapeHtml(step)}</td>
       </tr>`
     )
     .join("");
@@ -104,7 +126,7 @@ function buildEmailHtml(params: {
               <span style="display:inline-block;background:${isFirst ? "#0ea5e920" : "#334155"};border:1px solid ${isFirst ? "#0ea5e940" : "#475569"};color:${isFirst ? "#7dd3fc" : "#94a3b8"};font-size:11px;font-weight:700;padding:3px 10px;border-radius:6px;">${tag}</span>
             </td>
             <td style="vertical-align:top;">
-              <p style="margin:0 0 4px;color:#f1f5f9;font-size:13px;font-weight:600;">${ch.title}</p>
+              <p style="margin:0 0 4px;color:#f1f5f9;font-size:13px;font-weight:600;">${escapeHtml(ch.title)}</p>
               <p style="margin:0;color:#94a3b8;font-size:12px;line-height:1.5;">${subtext}</p>
             </td>
           </tr>
@@ -118,10 +140,10 @@ function buildEmailHtml(params: {
     ? `
     <div style="background:#0f172a;border:1px solid #1e293b;border-radius:12px;padding:24px;margin-bottom:32px;">
       <h2 style="margin:0 0 16px;color:#f1f5f9;font-size:16px;font-weight:700;">Your Commitment to Growth</h2>
-      ${commitment.focus_area ? `<p style="margin:0 0 8px;color:#94a3b8;font-size:12px;text-transform:uppercase;letter-spacing:0.05em;">Focus Area</p><p style="margin:0 0 16px;color:#cbd5e1;font-size:13px;">${DIMENSION_LABELS[commitment.focus_area] ?? commitment.focus_area}</p>` : ""}
-      ${commitment.practice ? `<p style="margin:0 0 8px;color:#94a3b8;font-size:12px;text-transform:uppercase;letter-spacing:0.05em;">What you'll practice</p><p style="margin:0 0 16px;color:#cbd5e1;font-size:13px;line-height:1.6;">${commitment.practice}</p>` : ""}
-      ${commitment.measure ? `<p style="margin:0 0 8px;color:#94a3b8;font-size:12px;text-transform:uppercase;letter-spacing:0.05em;">How you'll measure progress</p><p style="margin:0 0 16px;color:#cbd5e1;font-size:13px;line-height:1.6;">${commitment.measure}</p>` : ""}
-      ${commitment.support ? `<p style="margin:0 0 8px;color:#94a3b8;font-size:12px;text-transform:uppercase;letter-spacing:0.05em;">Who will support you</p><p style="margin:0;color:#cbd5e1;font-size:13px;line-height:1.6;">${commitment.support}</p>` : ""}
+      ${commitment.focus_area ? `<p style="margin:0 0 8px;color:#94a3b8;font-size:12px;text-transform:uppercase;letter-spacing:0.05em;">Focus Area</p><p style="margin:0 0 16px;color:#cbd5e1;font-size:13px;">${escapeHtml(DIMENSION_LABELS[commitment.focus_area] ?? commitment.focus_area)}</p>` : ""}
+      ${commitment.practice ? `<p style="margin:0 0 8px;color:#94a3b8;font-size:12px;text-transform:uppercase;letter-spacing:0.05em;">What you'll practice</p><p style="margin:0 0 16px;color:#cbd5e1;font-size:13px;line-height:1.6;">${escapeHtml(commitment.practice)}</p>` : ""}
+      ${commitment.measure ? `<p style="margin:0 0 8px;color:#94a3b8;font-size:12px;text-transform:uppercase;letter-spacing:0.05em;">How you'll measure progress</p><p style="margin:0 0 16px;color:#cbd5e1;font-size:13px;line-height:1.6;">${escapeHtml(commitment.measure)}</p>` : ""}
+      ${commitment.support ? `<p style="margin:0 0 8px;color:#94a3b8;font-size:12px;text-transform:uppercase;letter-spacing:0.05em;">Who will support you</p><p style="margin:0;color:#cbd5e1;font-size:13px;line-height:1.6;">${escapeHtml(commitment.support)}</p>` : ""}
     </div>`
     : "";
 
@@ -153,9 +175,9 @@ function buildEmailHtml(params: {
                 <tr>
                   <td style="vertical-align:middle;padding-right:20px;width:100px;">
                     <div style="background:#1c2a1c;border:1px solid #16a34a44;border-radius:12px;padding:12px 16px;display:inline-block;">
-                      <span style="color:#4ade80;font-size:36px;font-weight:900;line-height:1;">${overall_score}</span>
+                      <span style="color:#4ade80;font-size:36px;font-weight:900;line-height:1;">${overallScore}</span>
                       <p style="margin:2px 0 0;color:#64748b;font-size:11px;">out of 100</p>
-                      <p style="margin:2px 0 0;color:#4ade80;font-size:12px;font-weight:600;">${score_band}</p>
+                      <p style="margin:2px 0 0;color:#4ade80;font-size:12px;font-weight:600;">${bandLabel}</p>
                     </div>
                   </td>
                   <td style="vertical-align:middle;">
@@ -283,209 +305,232 @@ function buildEmailHtml(params: {
 </html>`;
 }
 
-Deno.serve(async (req: Request) => {
-  if (req.method === "OPTIONS") {
-    return new Response(null, { status: 200, headers: corsHeaders });
+type EmailData = Parameters<typeof buildEmailHtml>[0];
+
+async function sendReportEmail(to: string, html: string): Promise<boolean> {
+  const resendApiKey = Deno.env.get("RESEND_API_KEY");
+  if (!resendApiKey) {
+    console.error("RESEND_API_KEY not configured");
+    return false;
+  }
+  const res = await fetch("https://api.resend.com/emails", {
+    method: "POST",
+    headers: {
+      "Authorization": `Bearer ${resendApiKey}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      from: "CARES Leadership Report <reports@mail.scaretocares.com>",
+      to: [to],
+      reply_to: "saby@scaretocares.com",
+      subject: "Your CARES Leadership Report",
+      html,
+    }),
+  });
+  if (!res.ok) console.error("Report email send failed, status", res.status);
+  return res.ok;
+}
+
+/** The five dimension totals, or null if anything is missing or out of range. */
+function parseDimensionTotals(input: unknown): Record<CareCategoryKey, number> | null {
+  if (!Array.isArray(input) || input.length !== CARES_DIMENSIONS.length) return null;
+  const totals: Partial<Record<CareCategoryKey, number>> = {};
+  for (const row of input) {
+    const key = row?.category_key;
+    const raw = row?.raw;
+    if (!isCareCategoryKey(key) || key in totals) return null;
+    if (!Number.isInteger(raw) || raw < MIN_DIMENSION_RAW || raw > MAX_DIMENSION_RAW) return null;
+    totals[key] = raw;
+  }
+  return totals as Record<CareCategoryKey, number>;
+}
+
+async function resendExisting(req: Request, supabase: SupabaseClient, assessmentId: unknown): Promise<Response> {
+  if (!isUuid(assessmentId)) return json(req, { error: "Invalid assessmentId" }, 400);
+
+  if (
+    !(await allow(supabase, RESEND_ID_LIMIT, assessmentId)) ||
+    !(await allow(supabase, REPORT_IP_LIMIT, clientIp(req)))
+  ) {
+    return json(req, { error: "Too many requests" }, 429);
   }
 
+  // Claim the send atomically: only a report that was never sent goes out.
+  const { data: assessment } = await supabase
+    .from("assessments")
+    .update({ report_sent: true })
+    .eq("id", assessmentId)
+    .eq("report_sent", false)
+    .select("*")
+    .maybeSingle();
+
+  if (!assessment) {
+    const { data: exists } = await supabase
+      .from("assessments")
+      .select("id")
+      .eq("id", assessmentId)
+      .maybeSingle();
+    return exists
+      ? json(req, { error: "Report already sent" }, 409)
+      : json(req, { error: "Assessment not found" }, 404);
+  }
+
+  if (!isEmail(assessment.email)) {
+    await supabase.from("assessments").update({ report_sent: false }).eq("id", assessmentId);
+    return json(req, { error: "No email address on assessment" }, 400);
+  }
+
+  const { data: categoryScores } = await supabase
+    .from("assessment_category_scores")
+    .select("category_key, label, raw, max, percentage")
+    .eq("assessment_id", assessmentId);
+
+  const { data: commitment } = await supabase
+    .from("assessment_commitments")
+    .select("focus_area, practice, measure, support")
+    .eq("assessment_id", assessmentId)
+    .maybeSingle();
+
+  const data: EmailData = {
+    email: assessment.email,
+    overall_score: assessment.overall_score,
+    score_band: assessment.score_band,
+    categoryScores: categoryScores ?? [],
+    lowest_dimension: assessment.lowest_dimension,
+    strongest_dimension: assessment.strongest_dimension,
+    roadmap_steps: Array.isArray(assessment.roadmap_steps) ? assessment.roadmap_steps : [],
+    recommended_chapters: Array.isArray(assessment.recommended_chapters) ? assessment.recommended_chapters : [],
+    commitment: commitment ?? null,
+    assessmentId,
+    supabaseUrl: Deno.env.get("SUPABASE_URL")!,
+  };
+
+  if (!(await sendReportEmail(assessment.email, buildEmailHtml(data)))) {
+    await supabase.from("assessments").update({ report_sent: false }).eq("id", assessmentId);
+    return json(req, { error: "Failed to send email" }, 500);
+  }
+  return json(req, { success: true, assessmentId });
+}
+
+async function createAndSend(req: Request, supabase: SupabaseClient, body: Record<string, unknown>): Promise<Response> {
+  const email = typeof body.email === "string" ? body.email.trim() : "";
+  if (!isEmail(email)) return json(req, { error: "Valid email is required" }, 400);
+
+  const name = cleanText(body.name, MAX_NAME);
+  const role = cleanText(body.role, MAX_ROLE);
+  if (name === null || role === null) {
+    return json(req, { error: `Name must be at most ${MAX_NAME} and role at most ${MAX_ROLE} characters` }, 400);
+  }
+
+  const totals = parseDimensionTotals(body.categoryScores);
+  if (!totals) return json(req, { error: "Invalid category scores" }, 400);
+
+  const report = deriveReport(totals);
+  if (
+    body.raw_score !== report.raw_score ||
+    body.overall_score !== report.overall_score ||
+    body.lowest_dimension !== report.lowest_dimension
+  ) {
+    console.warn("send-assessment-report: browser-sent totals differ from the server's; using the server's");
+  }
+
+  // A double submit within a minute returns the first assessment, no new email.
+  const cutoff = new Date(Date.now() - 60 * 1000).toISOString();
+  const { data: recent } = await supabase
+    .from("assessments")
+    .select("id")
+    .eq("email", email)
+    .eq("raw_score", report.raw_score)
+    .gte("created_at", cutoff)
+    .limit(1)
+    .maybeSingle();
+  if (recent) {
+    return json(req, { success: true, assessmentId: recent.id, deduplicated: true });
+  }
+
+  if (
+    !(await allow(supabase, REPORT_IP_LIMIT, clientIp(req))) ||
+    !(await allow(supabase, REPORT_EMAIL_LIMIT, email))
+  ) {
+    return json(req, { error: "Too many requests" }, 429);
+  }
+
+  const { data: inserted, error: insertError } = await supabase
+    .from("assessments")
+    .insert({
+      id: crypto.randomUUID(),
+      email,
+      role,
+      name: name || null,
+      overall_score: report.overall_score,
+      raw_score: report.raw_score,
+      score_band: report.score_band,
+      lowest_dimension: report.lowest_dimension,
+      strongest_dimension: report.strongest_dimension,
+      roadmap_steps: report.roadmap_steps,
+      recommended_chapters: report.recommended_chapters,
+      report_sent: false,
+      completed_at: new Date().toISOString(),
+    })
+    .select("id")
+    .single();
+
+  if (insertError || !inserted) {
+    console.error("Insert assessment failed:", insertError?.message);
+    return json(req, { error: "Failed to save assessment" }, 500);
+  }
+  const assessmentId: string = inserted.id;
+
+  const { error: scoresError } = await supabase.from("assessment_category_scores").insert(
+    report.categoryScores.map((c) => ({ assessment_id: assessmentId, ...c })),
+  );
+  if (scoresError) console.error("Insert category scores failed:", scoresError.message);
+
+  const html = buildEmailHtml({
+    email,
+    overall_score: report.overall_score,
+    score_band: report.score_band,
+    categoryScores: report.categoryScores,
+    lowest_dimension: report.lowest_dimension,
+    strongest_dimension: report.strongest_dimension,
+    roadmap_steps: report.roadmap_steps,
+    recommended_chapters: report.recommended_chapters,
+    commitment: null,
+    assessmentId,
+    supabaseUrl: Deno.env.get("SUPABASE_URL")!,
+  });
+
+  if (!(await sendReportEmail(email, html))) {
+    return json(req, { error: "Failed to send email" }, 500);
+  }
+
+  await supabase.from("assessments").update({ report_sent: true }).eq("id", assessmentId);
+  return json(req, { success: true, assessmentId });
+}
+
+Deno.serve(async (req: Request) => {
+  if (req.method === "OPTIONS") return preflight(req);
+  if (isForeignBrowserRequest(req)) return json(req, { error: "Origin not allowed" }, 403);
+  if (req.method !== "POST") return json(req, { error: "Method not allowed" }, 405);
+
   try {
-    console.log("🔥 EMAIL FUNCTION TRIGGERED: send-assessment-report");
-    console.log("📧 SENDING FROM:", "reports@mail.scaretocares.com");
+    const body = await req.json().catch(() => null);
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      return json(req, { error: "Invalid request body" }, 400);
+    }
 
     const supabase = createClient(
       Deno.env.get("SUPABASE_URL")!,
-      Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!
+      Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!,
+      { auth: { persistSession: false, autoRefreshToken: false } },
     );
 
-    const body = await req.json();
-
-    let assessmentId: string | null = body.assessmentId ?? null;
-    let assessmentEmail: string | null = null;
-    let emailHtmlData: Parameters<typeof buildEmailHtml>[0] | null = null;
-
-    if (assessmentId) {
-      const { data: assessment, error: assessmentErr } = await supabase
-        .from("assessments")
-        .select("*")
-        .eq("id", assessmentId)
-        .maybeSingle();
-
-      if (assessmentErr || !assessment) {
-        return json({ error: "Assessment not found" }, 404);
-      }
-
-      if (!assessment.email) {
-        return json({ error: "No email address on assessment" }, 400);
-      }
-
-      const { data: categoryScores } = await supabase
-        .from("assessment_category_scores")
-        .select("*")
-        .eq("assessment_id", assessmentId);
-
-      const { data: commitment } = await supabase
-        .from("assessment_commitments")
-        .select("*")
-        .eq("assessment_id", assessmentId)
-        .maybeSingle();
-
-      assessmentEmail = assessment.email;
-      emailHtmlData = {
-        email: assessment.email,
-        overall_score: assessment.overall_score,
-        score_band: assessment.score_band,
-        categoryScores: categoryScores ?? [],
-        lowest_dimension: assessment.lowest_dimension,
-        strongest_dimension: assessment.strongest_dimension,
-        roadmap_steps: Array.isArray(assessment.roadmap_steps) ? assessment.roadmap_steps : [],
-        recommended_chapters: Array.isArray(assessment.recommended_chapters) ? assessment.recommended_chapters : [],
-        commitment: commitment ?? null,
-        assessmentId: assessmentId!,
-        supabaseUrl: Deno.env.get("SUPABASE_URL")!,
-      };
-    } else {
-      const {
-        email,
-        role,
-        name,
-        overall_score,
-        raw_score,
-        score_band,
-        lowest_dimension,
-        strongest_dimension,
-        roadmap_steps,
-        recommended_chapters,
-        categoryScores: incomingScores,
-      } = body;
-
-      if (!email || !email.includes("@")) {
-        return json({ error: "Valid email is required" }, 400);
-      }
-
-      const cutoff = new Date(Date.now() - 60 * 1000).toISOString();
-      const { data: recent } = await supabase
-        .from("assessments")
-        .select("id")
-        .eq("email", email)
-        .eq("raw_score", raw_score ?? 0)
-        .gte("created_at", cutoff)
-        .limit(1)
-        .maybeSingle();
-
-      if (recent) {
-        return json({ success: true, assessmentId: recent.id, deduplicated: true });
-      }
-
-      const { data: inserted, error: insertError } = await supabase
-        .from("assessments")
-        .insert({
-          id: crypto.randomUUID(),
-          email,
-          role: role ?? "",
-          name: name || null,
-          overall_score: overall_score ?? 0,
-          raw_score: raw_score ?? 0,
-          score_band: score_band ?? "",
-          lowest_dimension: lowest_dimension ?? "",
-          strongest_dimension: strongest_dimension ?? "",
-          roadmap_steps: roadmap_steps ?? [],
-          recommended_chapters: recommended_chapters ?? [],
-          report_sent: false,
-          completed_at: new Date().toISOString(),
-        })
-        .select("id")
-        .single();
-
-      if (insertError || !inserted) {
-        console.error("Insert error:", insertError);
-        return json({ error: "Failed to save assessment" }, 500);
-      }
-
-      assessmentId = inserted.id;
-
-      if (Array.isArray(incomingScores) && incomingScores.length > 0) {
-        await supabase.from("assessment_category_scores").insert(
-          incomingScores.map((s: { category_key: string; label: string; raw: number; max: number; percentage: number }) => ({
-            assessment_id: assessmentId,
-            category_key: s.category_key,
-            label: s.label,
-            raw: s.raw,
-            max: s.max,
-            percentage: s.percentage,
-          }))
-        );
-      }
-
-      assessmentEmail = email;
-      emailHtmlData = {
-        email,
-        overall_score: overall_score ?? 0,
-        score_band: score_band ?? "",
-        categoryScores: Array.isArray(incomingScores)
-          ? incomingScores.map((s: { category_key: string; label: string; raw: number; max: number; percentage: number }) => ({
-              category_key: s.category_key,
-              label: s.label,
-              raw: s.raw,
-              max: s.max,
-              percentage: s.percentage,
-            }))
-          : [],
-        lowest_dimension: lowest_dimension ?? "",
-        strongest_dimension: strongest_dimension ?? "",
-        roadmap_steps: Array.isArray(roadmap_steps) ? roadmap_steps : [],
-        recommended_chapters: Array.isArray(recommended_chapters) ? recommended_chapters : [],
-        commitment: null,
-        assessmentId: assessmentId!,
-        supabaseUrl: Deno.env.get("SUPABASE_URL")!,
-      };
+    if (body.assessmentId !== undefined && body.assessmentId !== null) {
+      return await resendExisting(req, supabase, body.assessmentId);
     }
-
-    const emailHtml = buildEmailHtml(emailHtmlData!);
-
-    const resendApiKey = Deno.env.get("RESEND_API_KEY");
-    if (!resendApiKey) {
-      console.error("RESEND_API_KEY not configured");
-      return json({ error: "Email service not configured" }, 500);
-    }
-
-    const userEmail = assessmentEmail;
-    if (!userEmail) {
-      console.error("Missing recipient email");
-      return json({ error: "Missing recipient email" }, 400);
-    }
-
-    const emailResponse = await fetch("https://api.resend.com/emails", {
-      method: "POST",
-      headers: {
-        "Authorization": `Bearer ${resendApiKey}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        from: "CARES Leadership Report <reports@mail.scaretocares.com>",
-        to: [userEmail],
-        reply_to: "saby@scaretocares.com",
-        subject: "Your CARES Leadership Report",
-        html: emailHtml,
-      }),
-    });
-
-    if (!emailResponse.ok) {
-      const errorData = await emailResponse.json();
-      console.error("Resend email error:", errorData);
-      return json({ error: "Failed to send email", detail: errorData }, 500);
-    }
-
-    const successData = await emailResponse.json();
-    console.log("Resend email success:", successData);
-
-    await supabase
-      .from("assessments")
-      .update({ report_sent: true })
-      .eq("id", assessmentId);
-
-    return json({ success: true, assessmentId });
+    return await createAndSend(req, supabase, body);
   } catch (err) {
-    console.error("Unexpected error:", err);
-    return json({ error: "Internal server error" }, 500);
+    console.error("send-assessment-report error:", err instanceof Error ? err.message : err);
+    return json(req, { error: "Internal server error" }, 500);
   }
 });

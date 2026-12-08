@@ -1,18 +1,12 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { createClient } from "npm:@supabase/supabase-js@2";
+import { isForeignBrowserRequest, json, preflight } from "../_shared/cors.ts";
+import { cleanText, clientIp, escapeHtml, isUuid } from "../_shared/validate.ts";
+import { allow, HOUR } from "../_shared/ratelimit.ts";
+import { isCareCategoryKey } from "../_shared/cares-content.ts";
 
-const corsHeaders = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type, Authorization, X-Client-Info, Apikey",
-};
-
-function json(data: unknown, status = 200) {
-  return new Response(JSON.stringify(data), {
-    status,
-    headers: { ...corsHeaders, "Content-Type": "application/json" },
-  });
-}
+const MAX_TEXT = 1000;
+const IP_LIMIT = { bucket: "commit_ip", windowSeconds: HOUR, max: 300 };
 
 const DIMENSION_LABELS: Record<string, string> = {
   communicate_with_empathy: "Communicate with Empathy",
@@ -39,7 +33,7 @@ function buildCommitmentEmailHtml(params: {
       ? `<tr>
           <td style="padding:16px 20px;border-bottom:1px solid #1e293b;vertical-align:top;">
             <p style="margin:0 0 4px;color:#64748b;font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:0.08em;">${label}</p>
-            <p style="margin:0;color:#cbd5e1;font-size:13px;line-height:1.6;">${value}</p>
+            <p style="margin:0;color:#cbd5e1;font-size:13px;line-height:1.6;">${escapeHtml(value)}</p>
           </td>
         </tr>`
       : "";
@@ -143,20 +137,36 @@ function buildCommitmentEmailHtml(params: {
 }
 
 Deno.serve(async (req: Request) => {
-  if (req.method === "OPTIONS") {
-    return new Response(null, { status: 200, headers: corsHeaders });
-  }
+  if (req.method === "OPTIONS") return preflight(req);
+  if (isForeignBrowserRequest(req)) return json(req, { error: "Origin not allowed" }, 403);
+  if (req.method !== "POST") return json(req, { error: "Method not allowed" }, 405);
 
   try {
+    const body = await req.json().catch(() => null);
+    const assessmentId = body?.assessmentId;
+    const focusArea = body?.focus_area ?? "";
+    const practice = cleanText(body?.practice, MAX_TEXT);
+    const measure = cleanText(body?.measure, MAX_TEXT);
+    const support = cleanText(body?.support, MAX_TEXT);
+
+    if (!isUuid(assessmentId)) {
+      return json(req, { error: "assessmentId is required" }, 400);
+    }
+    if (focusArea !== "" && !isCareCategoryKey(focusArea)) {
+      return json(req, { error: "Invalid focus_area" }, 400);
+    }
+    if (practice === null || measure === null || support === null) {
+      return json(req, { error: `Each answer must be text of at most ${MAX_TEXT} characters` }, 400);
+    }
+
     const supabase = createClient(
       Deno.env.get("SUPABASE_URL")!,
-      Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!
+      Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!,
+      { auth: { persistSession: false, autoRefreshToken: false } },
     );
 
-    const { assessmentId, focus_area, practice, measure, support } = await req.json();
-
-    if (!assessmentId) {
-      return json({ error: "assessmentId is required" }, 400);
+    if (!(await allow(supabase, IP_LIMIT, clientIp(req)))) {
+      return json(req, { error: "Too many requests" }, 429);
     }
 
     const { data: assessment } = await supabase
@@ -166,7 +176,7 @@ Deno.serve(async (req: Request) => {
       .maybeSingle();
 
     if (!assessment) {
-      return json({ error: "Assessment not found" }, 404);
+      return json(req, { error: "Assessment not found" }, 404);
     }
 
     const { data: existing } = await supabase
@@ -175,30 +185,24 @@ Deno.serve(async (req: Request) => {
       .eq("assessment_id", assessmentId)
       .maybeSingle();
 
+    const values = { focus_area: focusArea, practice, measure, support };
+
     if (existing) {
-      await supabase
+      const { error: updateErr } = await supabase
         .from("assessment_commitments")
-        .update({
-          focus_area: focus_area ?? "",
-          practice: practice ?? "",
-          measure: measure ?? "",
-          support: support ?? "",
-        })
+        .update(values)
         .eq("id", existing.id);
+      if (updateErr) {
+        console.error("Update commitment error:", updateErr.message);
+        return json(req, { error: "Failed to save commitment" }, 500);
+      }
     } else {
       const { error: insertErr } = await supabase
         .from("assessment_commitments")
-        .insert({
-          assessment_id: assessmentId,
-          focus_area: focus_area ?? "",
-          practice: practice ?? "",
-          measure: measure ?? "",
-          support: support ?? "",
-        });
-
+        .insert({ assessment_id: assessmentId, ...values });
       if (insertErr) {
-        console.error("Insert commitment error:", insertErr);
-        return json({ error: "Failed to save commitment" }, 500);
+        console.error("Insert commitment error:", insertErr.message);
+        return json(req, { error: "Failed to save commitment" }, 500);
       }
     }
 
@@ -207,14 +211,14 @@ Deno.serve(async (req: Request) => {
       .update({ commitment_submitted: true })
       .eq("id", assessmentId);
 
+    // Email the commitment on the FIRST save only. Later edits are saved
+    // without another email, so a reader can't be emailed repeatedly.
+    const isFirstSave = !existing;
     const resendApiKey = Deno.env.get("RESEND_API_KEY");
-    if (resendApiKey && assessment.email) {
+    if (isFirstSave && resendApiKey && assessment.email) {
       const emailHtml = buildCommitmentEmailHtml({
         email: assessment.email,
-        focus_area: focus_area ?? "",
-        practice: practice ?? "",
-        measure: measure ?? "",
-        support: support ?? "",
+        ...values,
         supabaseUrl: Deno.env.get("SUPABASE_URL")!,
         assessmentId,
       });
@@ -235,17 +239,13 @@ Deno.serve(async (req: Request) => {
       });
 
       if (!emailResponse.ok) {
-        const errData = await emailResponse.json();
-        console.error("Commitment email send error:", errData);
-      } else {
-        const successData = await emailResponse.json();
-        console.log("Commitment email sent:", successData);
+        console.error("Commitment email send failed, status", emailResponse.status);
       }
     }
 
-    return json({ success: true });
+    return json(req, { success: true });
   } catch (err) {
-    console.error("Unexpected error:", err);
-    return json({ error: "Internal server error" }, 500);
+    console.error("save-commitment error:", err instanceof Error ? err.message : err);
+    return json(req, { error: "Internal server error" }, 500);
   }
 });

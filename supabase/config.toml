@@ -1,0 +1,26 @@
+# Minimal Supabase CLI config. Its main job: pin each edge function's
+# gateway JWT check to how it is deployed in production, so a plain
+# `supabase functions deploy <name>` can't silently change it.
+#
+# false = the function does its own auth/validation (and the frontend calls
+#         it with the publishable key, which the gateway JWT check rejects).
+# true  = kept as currently deployed.
+project_id = "lcarnbrsoiojqvfopuwt"
+
+[functions.get-dashboard-data]
+verify_jwt = false
+
+[functions.fetch-assessment]
+verify_jwt = true
+
+[functions.send-assessment-report]
+verify_jwt = true
+
+[functions.save-commitment]
+verify_jwt = false
+
+[functions.track-action]
+verify_jwt = false
+
+[functions.track-action-and-redirect]
+verify_jwt = false

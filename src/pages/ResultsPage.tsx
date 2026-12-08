@@ -9,7 +9,7 @@ import {
   loadAssessmentId,
 } from '@/lib/storage'
 import { calculateResults, generateMockResponses } from '@/lib/scoring'
-import { AssessmentResults, CareCategoryKey } from '@/types/assessment'
+import { AssessmentResults } from '@/types/assessment'
 import { ScoreHero } from '@/components/results/ScoreHero'
 import { CategoryBreakdown } from '@/components/results/CategoryBreakdown'
 import { InsightCard } from '@/components/results/InsightCard'
@@ -17,21 +17,10 @@ import { EmailGate } from '@/components/results/EmailGate'
 import { RoadmapSteps, SuggestedReading } from '@/components/results/RecommendationCard'
 import { CommitmentToGrowth } from '@/components/results/CommitmentToGrowth'
 import { CTASection } from '@/components/results/CTASection'
-import { recommendationsByCategory, chapterMap, supportingChapters } from '@/data/recommendations'
+import { recommendationsByCategory, getReadingList } from '@/data/recommendations'
 import { assessmentCategories } from '@/data/caresQuestions'
 import { submitAssessment, fetchAssessment, FetchAssessmentResult } from '@/lib/api'
 import { getScoreBand } from '@/lib/scoring'
-
-function getReadingList(lowestCategory: CareCategoryKey) {
-  const primary = chapterMap[lowestCategory]
-  const always = "CARES in Action"
-  const other = supportingChapters.filter((c) => c !== always)[0]
-  return [
-    { title: primary.title, isPrimary: true },
-    { title: always, isPrimary: false },
-    { title: other, isPrimary: false },
-  ]
-}
 
 const shortLabelMap = Object.fromEntries(
   assessmentCategories.map((c) => [c.key, c.shortLabel])
@@ -66,6 +55,10 @@ export default function ResultsPage() {
   const navigate = useNavigate()
   const [searchParams, setSearchParams] = useSearchParams()
   const [results, setResults] = useState<AssessmentResults | null>(null)
+  // unlocked: the reader has given an email, so the full report shows.
+  // email: only used to prefill Calendly; comes from this browser, never from
+  // the server (fetch-assessment no longer returns it).
+  const [unlocked, setUnlocked] = useState(false)
   const [email, setEmail] = useState<string | null>(null)
   const [assessmentId, setAssessmentId] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
@@ -84,7 +77,8 @@ export default function ResultsPage() {
         if (fetched) {
           const hydrated = hydrateResultsFromDb(fetched)
           setResults(hydrated)
-          setEmail(fetched.assessment.email)
+          setUnlocked(fetched.assessment.has_email ?? Boolean(fetched.assessment.email))
+          setEmail(fetched.assessment.email ?? loadEmailCapture()?.email ?? null)
           setAssessmentId(existingId)
           saveAssessmentId(existingId)
           if (!idFromUrl) {
@@ -110,6 +104,7 @@ export default function ResultsPage() {
       const savedEmail = loadEmailCapture()
       if (savedEmail?.email) {
         setEmail(savedEmail.email)
+        setUnlocked(true)
       }
 
       setLoading(false)
@@ -122,6 +117,7 @@ export default function ResultsPage() {
 
   async function handleEmailUnlock(submittedEmail: string, submittedRole: string, submittedName: string) {
     setEmail(submittedEmail)
+    setUnlocked(true)
     saveEmailCapture({ firstName: submittedName, email: submittedEmail, role: submittedRole, company: '' })
 
     if (results) {
@@ -216,7 +212,7 @@ export default function ResultsPage() {
 
       <div className="border-t border-slate-800/60 bg-slate-900/30 py-12 px-4">
         <div className="max-w-3xl mx-auto">
-          {!email ? (
+          {!unlocked ? (
             <EmailGate onUnlock={handleEmailUnlock} />
           ) : (
             <div id="roadmap-section" className="space-y-12">
@@ -244,7 +240,7 @@ export default function ResultsPage() {
         </div>
       </div>
 
-      {email && (
+      {unlocked && (
         <>
           <div className="border-t border-slate-800/60 bg-[#07111f] py-12 px-4">
             <div className="max-w-3xl mx-auto">
@@ -260,7 +256,7 @@ export default function ResultsPage() {
               <h2 className="text-xl font-bold text-white mb-6">
                 Take action on your results
               </h2>
-              <CTASection results={results} email={email} assessmentId={assessmentId} />
+              <CTASection results={results} email={email ?? ''} assessmentId={assessmentId} />
             </div>
           </div>
         </>
