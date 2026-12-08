@@ -14,6 +14,7 @@ answers browsers from our own sites. `get-dashboard-data` is separate: see
 | `fetch-assessment` | Results page (`/results?id=…`) | an assessment ID | 1,000/hour per IP | Returns scores and dimensions only, plus `has_email`. No email, name, role or commitment. |
 | `save-commitment` | Commitment form | ID, focus area (a dimension or empty), 3 answers ≤ 1000 chars | 300/hour per IP | Emails the commitment on the first save only. All text is HTML-escaped. |
 | `track-action` | Results page buttons | ID + `strategy_session` \| `toolkit` \| `org_assessment` \| `commitment` | 1,000/hour per IP | Unknown ID → 404. |
+| `unsubscribe` | `/unsubscribe` page, mail-app one-click | signed `id` + `t` | 300/hour per IP | Marks every assessment with that email address. See `docs/consent-and-unsubscribe.md`. |
 | `track-action-and-redirect` | Links in sent emails | `assessmentId`, `actionType` = `book` \| `strategy_session`, optional `email` | Clicks recorded ≤ 300/hour per IP | **Always redirects** for a known action, whatever the ID. Records the click only for an existing ID. |
 
 Per-IP limits are deliberately high: at a talk, a whole room on the venue
