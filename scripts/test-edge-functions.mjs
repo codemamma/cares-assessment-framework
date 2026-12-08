@@ -271,6 +271,9 @@ async function reportGroup() {
   await check("4th report to the same address in a day → 429", async () => {
     await expectStatus(await fn("send-assessment-report", { body: reportPayload(email, [8, 9, 20, 25, 12]) }), 429);
   });
+  // The checks above used up this machine's 5/hour report_ip budget; clear
+  // this run's counters so the re-send checks test their own logic.
+  await db.from("rate_limit_hits").delete().gte("created_at", startedAt);
   await check("re-send of an already-sent report → 409", async () => {
     await expectStatus(await fn("send-assessment-report", { body: { assessmentId: id1 } }), 409);
   });
