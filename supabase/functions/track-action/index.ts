@@ -8,7 +8,7 @@ import { allow, HOUR } from "../_shared/ratelimit.ts";
 // actually sends are accepted (src/components/results/*).
 const ALLOWED_ACTIONS = new Set(["strategy_session", "toolkit", "org_assessment", "commitment"]);
 
-const IP_LIMIT = { bucket: "track_ip", windowSeconds: HOUR, max: 60 };
+const IP_LIMIT = { bucket: "track_ip", windowSeconds: HOUR, max: 1000 };
 
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") return preflight(req);

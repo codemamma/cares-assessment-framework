@@ -6,7 +6,7 @@ import { allow, HOUR } from "../_shared/ratelimit.ts";
 import { isCareCategoryKey } from "../_shared/cares-content.ts";
 
 const MAX_TEXT = 1000;
-const IP_LIMIT = { bucket: "commit_ip", windowSeconds: HOUR, max: 20 };
+const IP_LIMIT = { bucket: "commit_ip", windowSeconds: HOUR, max: 300 };
 
 const DIMENSION_LABELS: Record<string, string> = {
   communicate_with_empathy: "Communicate with Empathy",

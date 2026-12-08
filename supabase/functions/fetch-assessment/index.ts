@@ -8,7 +8,7 @@ import { allow, HOUR } from "../_shared/ratelimit.ts";
 // Returns only what that page shows: scores and dimensions. No email, name,
 // role or commitment text. `has_email` tells the page the report is unlocked.
 
-const IP_LIMIT = { bucket: "fetch_ip", windowSeconds: HOUR, max: 60 };
+const IP_LIMIT = { bucket: "fetch_ip", windowSeconds: HOUR, max: 1000 };
 
 Deno.serve(async (req: Request) => {
   if (req.method === "OPTIONS") return preflight(req);

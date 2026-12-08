@@ -9,12 +9,17 @@ answers browsers from our own sites. `get-dashboard-data` is separate: see
 
 | Function | Called by | Accepts | Limits | Notes |
 |---|---|---|---|---|
-| `send-assessment-report` | Results page (email step) | email, name ≤ 80, role ≤ 100, five dimension totals (5–25 each) | 5/hour per IP, 3/day per recipient | Score, band, roadmap and chapters are computed on the server (`_shared/cares-content.ts`); browser text never reaches the email. A duplicate within 60 s returns the first result without emailing. |
-| `send-assessment-report` with `assessmentId` | Not used by the website | an assessment ID | 3/day per ID, 5/hour per IP | Sends only if that report was never sent (retry after a failure), else 409. |
-| `fetch-assessment` | Results page (`/results?id=…`) | an assessment ID | 60/hour per IP | Returns scores and dimensions only, plus `has_email`. No email, name, role or commitment. |
-| `save-commitment` | Commitment form | ID, focus area (a dimension or empty), 3 answers ≤ 1000 chars | 20/hour per IP | Emails the commitment on the first save only. All text is HTML-escaped. |
-| `track-action` | Results page buttons | ID + `strategy_session` \| `toolkit` \| `org_assessment` \| `commitment` | 60/hour per IP | Unknown ID → 404. |
-| `track-action-and-redirect` | Links in sent emails | `assessmentId`, `actionType` = `book` \| `strategy_session`, optional `email` | Clicks recorded ≤ 30/hour per IP | **Always redirects** for a known action, whatever the ID. Records the click only for an existing ID. |
+| `send-assessment-report` | Results page (email step) | email, name ≤ 80, role ≤ 100, five dimension totals (5–25 each) | 300/hour per IP, 3/day per recipient | Score, band, roadmap and chapters are computed on the server (`_shared/cares-content.ts`); browser text never reaches the email. A duplicate within 60 s returns the first result without emailing. |
+| `send-assessment-report` with `assessmentId` | Not used by the website | an assessment ID | 3/day per ID, 300/hour per IP | Sends only if that report was never sent (retry after a failure), else 409. |
+| `fetch-assessment` | Results page (`/results?id=…`) | an assessment ID | 1,000/hour per IP | Returns scores and dimensions only, plus `has_email`. No email, name, role or commitment. |
+| `save-commitment` | Commitment form | ID, focus area (a dimension or empty), 3 answers ≤ 1000 chars | 300/hour per IP | Emails the commitment on the first save only. All text is HTML-escaped. |
+| `track-action` | Results page buttons | ID + `strategy_session` \| `toolkit` \| `org_assessment` \| `commitment` | 1,000/hour per IP | Unknown ID → 404. |
+| `track-action-and-redirect` | Links in sent emails | `assessmentId`, `actionType` = `book` \| `strategy_session`, optional `email` | Clicks recorded ≤ 300/hour per IP | **Always redirects** for a known action, whatever the ID. Records the click only for an existing ID. |
+
+Per-IP limits are deliberately high: at a talk, a whole room on the venue
+Wi-Fi (or on one mobile network) shares a single IP address, so they are
+sized for ~300 people in an hour and only stop floods. The per-recipient
+(3/day) and per-report (3 re-sends/day) limits are the real protection.
 
 Rate limits are stored in `rate_limit_hits` as salted SHA-256 hashes (no raw
 IPs or emails). If the limiter itself fails, requests are allowed and the

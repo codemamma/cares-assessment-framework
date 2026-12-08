@@ -23,7 +23,10 @@ import {
 // Re-send (assessmentId): only for an assessment whose report was never sent
 // (a retry after a failed send). The website does not use this today.
 
-const REPORT_IP_LIMIT = { bucket: "report_ip", windowSeconds: HOUR, max: 5 };
+// Per-IP limits are set for a full room on one venue Wi-Fi (everyone shares
+// one address), so they only stop floods. The per-recipient limit is the
+// real guard against emailing strangers.
+const REPORT_IP_LIMIT = { bucket: "report_ip", windowSeconds: HOUR, max: 300 };
 const REPORT_EMAIL_LIMIT = { bucket: "report_email", windowSeconds: DAY, max: 3 };
 const RESEND_ID_LIMIT = { bucket: "report_resend_id", windowSeconds: DAY, max: 3 };
 

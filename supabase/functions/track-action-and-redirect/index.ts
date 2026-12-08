@@ -22,7 +22,7 @@ const REDIRECT_MAP: Record<string, string> = {
   strategy_session: CALENDLY_BASE_URL,
 };
 
-const CLICK_LIMIT = { bucket: "redirect_ip", windowSeconds: HOUR, max: 30 };
+const CLICK_LIMIT = { bucket: "redirect_ip", windowSeconds: HOUR, max: 300 };
 
 function redirect(location: string): Response {
   return new Response(null, {
