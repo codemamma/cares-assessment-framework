@@ -24,3 +24,8 @@ verify_jwt = false
 
 [functions.track-action-and-redirect]
 verify_jwt = false
+
+[functions.unsubscribe]
+# Mail apps (Gmail / Apple Mail one-click) call it without any key; the
+# signed link is the protection.
+verify_jwt = false
